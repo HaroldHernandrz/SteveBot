@@ -10,6 +10,7 @@ const mockPaths = [
     path.resolve(__dirname, "../src/services/notifier.js"),
     path.resolve(__dirname, "../src/utils/logger.js"),
     path.resolve(__dirname, "../src/platforms/kick.js"),
+    path.resolve(__dirname, "../src/platforms/youtube.js"),
 ];
 
 function installMock(filePath, exports) {
@@ -20,9 +21,17 @@ function installMock(filePath, exports) {
     require.cache[filePath] = mockedModule;
 }
 
-function createHarness(initialState, recoveredMessageId = null, recoveryError = null) {
+function createHarness(initialState, recoveredMessageId = null, recoveryError = null, platform = "kick") {
     let state = { ...initialState };
-    let streamData = {
+    let streamData = platform === "youtube" ? {
+        online: true,
+        platform: "YouTube",
+        streamerName: "ElSteve",
+        title: "Video",
+        url: "https://www.youtube.com/watch?v=video-1",
+        videoId: "video-1",
+        recentUploads: [],
+    } : {
         online: true,
         platform: "Kick",
         streamerName: "ElSteve",
@@ -32,11 +41,16 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
         startedAt: "2026-11-24T00:00:00Z",
     };
     let sendCount = 0;
+    let failSendAt = null;
+    const sends = [];
     const edits = [];
 
     installMock(mockPaths[0], {
         config: {
-            platforms: { kick: { enabled: true, username: "elsteve" } },
+            platforms: {
+                kick: { enabled: platform === "kick", username: "elsteve" },
+                youtube: { enabled: platform === "youtube", channelId: "channel-id" },
+            },
             updateInterval: 30000,
             debug: false,
         },
@@ -66,8 +80,12 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
             }
             return recoveredMessageId;
         },
-        send: async () => {
+        send: async (_client, sentPlatform, data) => {
             sendCount += 1;
+            if (sendCount === failSendAt) {
+                throw new Error("Discord unavailable");
+            }
+            sends.push({ platform: sentPlatform, data });
             return `message-${sendCount}`;
         },
         edit: async (_client, _platform, messageId, data) => {
@@ -81,9 +99,11 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
         error() {},
         debug() {},
     });
-    installMock(mockPaths[4], {
+    const platformMock = {
         getStreamData: async () => streamData,
-    });
+    };
+    installMock(mockPaths[4], platformMock);
+    installMock(mockPaths[5], platformMock);
     delete require.cache[checkerPath];
 
     return {
@@ -97,9 +117,13 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
         set streamData(nextData) {
             streamData = nextData;
         },
+        set failSendAt(sendNumber) {
+            failSendAt = sendNumber;
+        },
         get sendCount() {
             return sendCount;
         },
+        sends,
         edits,
     };
 }
@@ -202,4 +226,88 @@ test("Kick API errors reset pending offline confirmation", async () => {
     assert.equal(harness.state.offlineCount, 0);
     assert.equal(harness.state.offlineSinceAt, null);
     assert.equal(harness.edits.length, 0);
+});
+
+test("YouTube catches up unseen uploads oldest-first and persists each sent video", async () => {
+    const harness = createHarness({
+        online: false,
+        streamData: { videoId: "video-1" },
+    }, null, null, "youtube");
+    harness.streamData = {
+        online: true,
+        videoId: "video-3",
+        title: "Video 3",
+        recentUploads: [
+            { videoId: "video-3", title: "Video 3" },
+            { videoId: "video-2", title: "Video 2" },
+            { videoId: "video-1", title: "Video 1" },
+        ],
+    };
+
+    await harness.checker.checkPlatform("youtube", {});
+
+    assert.deepEqual(harness.sends.map(({ data }) => data.videoId), ["video-2", "video-3"]);
+    assert.equal(harness.state.streamData.videoId, "video-3");
+
+    await harness.checker.checkPlatform("youtube", {});
+    assert.equal(harness.sends.length, 2, "already processed uploads must not be sent again");
+});
+
+test("YouTube API failures preserve the last processed video", async () => {
+    const harness = createHarness({
+        online: true,
+        streamData: { videoId: "last-good-video" },
+    }, null, null, "youtube");
+    harness.streamData = { online: false, error: true };
+
+    await harness.checker.checkPlatform("youtube", {});
+
+    assert.equal(harness.state.streamData.videoId, "last-good-video");
+    assert.equal(harness.sends.length, 0);
+});
+
+test("YouTube resumes after a Discord send failure without duplicating successful alerts", async () => {
+    const harness = createHarness({
+        online: false,
+        streamData: { videoId: "video-1" },
+    }, null, null, "youtube");
+    harness.streamData = {
+        online: true,
+        videoId: "video-3",
+        title: "Video 3",
+        recentUploads: [
+            { videoId: "video-3", title: "Video 3" },
+            { videoId: "video-2", title: "Video 2" },
+            { videoId: "video-1", title: "Video 1" },
+        ],
+    };
+    harness.failSendAt = 2;
+
+    await harness.checker.checkPlatform("youtube", {});
+    assert.equal(harness.state.streamData.videoId, "video-2");
+
+    harness.failSendAt = null;
+    await harness.checker.checkPlatform("youtube", {});
+
+    assert.deepEqual(harness.sends.map(({ data }) => data.videoId), ["video-2", "video-3"]);
+});
+
+test("YouTube startup records the current upload without notifying it", async () => {
+    const harness = createHarness({
+        online: false,
+        streamData: null,
+    }, null, null, "youtube");
+    harness.streamData = {
+        online: true,
+        videoId: "existing-video",
+        title: "Existing video",
+        recentUploads: [
+            { videoId: "existing-video", title: "Existing video" },
+        ],
+    };
+
+    await harness.checker.checkPlatform("youtube", {}, true);
+
+    assert.equal(harness.sends.length, 0);
+    assert.equal(harness.state.streamData.videoId, "existing-video");
 });

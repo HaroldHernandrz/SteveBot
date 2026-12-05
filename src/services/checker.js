@@ -84,36 +84,54 @@ async function checkPlatform(platform, client, isInitialCheck = false) {
         const platformState = getPlatformState(platform);
 
         if (platform === "youtube") {
-        if (!streamData.online) {
-        logger.debug(`⚫ [${platform.toUpperCase()}] No se encontró video nuevo`);
-        return;
-    }
+            if (streamData.error) {
+                logger.warn(`⚠️ [YOUTUBE] No se pudo consultar la playlist; se conservará el último video procesado.`);
+                return;
+            }
 
-        const lastVideoId = platformState.streamData?.videoId;
+            if (!streamData.online) {
+                logger.debug(`⚫ [YOUTUBE] No se encontraron videos recientes`);
+                return;
+            }
 
-        if (!lastVideoId) {
-            logger.info(`🧭 [${platform.toUpperCase()}] Último video guardado como referencia; no se enviará aviso al iniciar`);
-            updatePlatformState(platform, {
-                streamData,
-                lastUpdate: new Date().toISOString(),
-            });
+            const { recentUploads, ...latestVideo } = streamData;
+            const uploads = Array.isArray(recentUploads) && recentUploads.length
+                ? recentUploads
+                : [latestVideo];
+            const lastVideoId = platformState.streamData?.videoId;
+
+            if (!lastVideoId) {
+                logger.info(`🧭 [YOUTUBE] Último video guardado como referencia; no se enviará aviso al iniciar`);
+                updatePlatformState(platform, {
+                    streamData: latestVideo,
+                    lastUpdate: new Date().toISOString(),
+                });
+                return;
+            }
+
+            const lastVideoIndex = uploads.findIndex((video) => video.videoId === lastVideoId);
+            const unseenUploads = lastVideoIndex === -1
+                ? uploads
+                : uploads.slice(0, lastVideoIndex);
+
+            if (lastVideoIndex === -1) {
+                logger.warn(`⚠️ [YOUTUBE] El último video guardado no está entre los ${uploads.length} resultados recientes; recuperando los disponibles.`);
+            }
+
+            for (const video of unseenUploads.reverse()) {
+                logger.info(`🟢 [YOUTUBE] Nuevo video: "${video.title}"`);
+                await notifier.send(client, platform, video);
+                updatePlatformState(platform, {
+                    streamData: video,
+                    lastUpdate: new Date().toISOString(),
+                });
+            }
+
+            if (unseenUploads.length === 0) {
+                logger.debug(`🧭 [YOUTUBE] No hay videos nuevos`);
+            }
             return;
         }
-
-        if (streamData.videoId === lastVideoId) {
-        logger.debug(`🧭 [${platform.toUpperCase()}] El último video ya fue notificado`);
-        return;
-    }
-        logger.info(`🟢 [${platform.toUpperCase()}] Nuevo video: "${streamData.title}"`);
-        await notifier.send(client, platform, streamData);
-
-        updatePlatformState(platform, {
-        streamData,
-        lastUpdate: new Date().toISOString(),
-    });
-
-    return;
-}
 
         // Kick timestamps can change during an ongoing live, so only a confirmed offline period ends a session.
         if (streamData.online) {
