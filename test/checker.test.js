@@ -111,7 +111,7 @@ afterEach(() => {
     }
 });
 
-test("Kick ignores transient offline results and start-time changes, but closes a confirmed stream", async () => {
+test("Kick closes the live message on the first valid offline result", async () => {
     const harness = createHarness({
         online: true,
         messageId: "existing-message",
@@ -132,35 +132,10 @@ test("Kick ignores transient offline results and start-time changes, but closes 
 
     harness.streamData = { online: false };
     await harness.checker.checkPlatform("kick", client);
-    assert.equal(harness.state.online, true);
-    assert.equal(harness.state.offlineCount, 1);
-    assert.equal(harness.edits.length, 0);
-
-    harness.state.offlineSinceAt = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    harness.streamData = {
-        online: true,
-        platform: "Kick",
-        streamerName: "ElSteve",
-        title: "Directo",
-        url: "https://kick.com/elsteve",
-        category: "Just Chatting",
-        avatar: null,
-        thumbnail: null,
-        startedAt: "2026-11-24T00:05:00Z",
-    };
-    await harness.checker.checkPlatform("kick", client);
-    assert.equal(harness.state.online, true);
-    assert.equal(harness.state.offlineCount, 0);
-    assert.equal(harness.sendCount, 0, "a changed startedAt must not trigger a duplicate alert");
-
-    harness.streamData = { online: false };
-    await harness.checker.checkPlatform("kick", client);
-    harness.state.offlineSinceAt = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-    for (let i = 1; i < 10; i += 1) {
-        await harness.checker.checkPlatform("kick", client);
-    }
     assert.equal(harness.state.online, false);
-    assert.equal(harness.edits.length, 1, "confirmed offline should mark the existing Discord post finished");
+    assert.equal(harness.edits.length, 1);
+    assert.equal(harness.edits[0].messageId, "existing-message");
+    assert.equal(harness.edits[0].data.online, false);
 
     harness.streamData = {
         online: true,
@@ -169,10 +144,13 @@ test("Kick ignores transient offline results and start-time changes, but closes 
         title: "Nuevo directo",
         url: "https://kick.com/elsteve",
         category: "Just Chatting",
+        avatar: null,
+        thumbnail: null,
         startedAt: "2026-11-24T01:00:00Z",
     };
     await harness.checker.checkPlatform("kick", client);
-    assert.equal(harness.sendCount, 1, "a new stream after confirmed offline should still be announced");
+    assert.equal(harness.state.online, true);
+    assert.equal(harness.sendCount, 1, "a new stream after going offline should still be announced");
 });
 
 test("startup adopts a recent live message without publishing another", async () => {
@@ -224,19 +202,4 @@ test("Kick API errors reset pending offline confirmation", async () => {
     assert.equal(harness.state.offlineCount, 0);
     assert.equal(harness.state.offlineSinceAt, null);
     assert.equal(harness.edits.length, 0);
-});
-
-test("offline closure requires both enough samples and elapsed time", () => {
-    const { hasConfirmedOffline } = createHarness({
-        online: false,
-        offlineCount: 0,
-    }).checker;
-    const offlineSinceAt = new Date(Date.now() - 6 * 60 * 1000).toISOString();
-
-    assert.equal(hasConfirmedOffline({ offlineCount: 9, offlineSinceAt }), false);
-    assert.equal(hasConfirmedOffline({
-        offlineCount: 10,
-        offlineSinceAt: new Date(Date.now() - (5 * 60 - 1) * 1000).toISOString(),
-    }), false);
-    assert.equal(hasConfirmedOffline({ offlineCount: 10, offlineSinceAt }), true);
 });

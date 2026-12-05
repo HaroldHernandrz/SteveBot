@@ -7,11 +7,6 @@ const { config } = require("../config");
 const { getPlatformState, updatePlatformState, resetPlatformState } = require("./stateManager");
 const notifier = require("./notifier");
 
-const OFFLINE_CONFIRMATION_MS = 5 * 60 * 1000;
-const OFFLINE_CONFIRMATION_COUNT = Math.max(
-    3,
-    Math.ceil(OFFLINE_CONFIRMATION_MS / config.updateInterval)
-);
 const checksInProgress = new Set();
 
 /**
@@ -26,15 +21,6 @@ function getPlatformModule(platform) {
         logger.error(`No se pudo cargar plataforma ${platform}: ${error.message}`);
         return null;
     }
-}
-
-function hasConfirmedOffline(platformState, now = Date.now()) {
-    if ((platformState.offlineCount || 0) < OFFLINE_CONFIRMATION_COUNT) {
-        return false;
-    }
-
-    const offlineSince = Date.parse(platformState.offlineSinceAt || "");
-    return Number.isFinite(offlineSince) && now - offlineSince >= OFFLINE_CONFIRMATION_MS;
 }
 
 function hasMeaningfulChanges(previousData, nextData) {
@@ -178,22 +164,6 @@ async function checkPlatform(platform, client, isInitialCheck = false) {
         }
 
         if (!streamData.online && platformState.online) {
-            const offlineCount = (platformState.offlineCount || 0) + 1;
-            const previousOfflineSince = Date.parse(platformState.offlineSinceAt || "");
-            const offlineSinceAt = Number.isFinite(previousOfflineSince)
-                ? platformState.offlineSinceAt
-                : new Date().toISOString();
-            updatePlatformState(platform, { offlineCount, offlineSinceAt });
-
-            if (!hasConfirmedOffline({ ...platformState, offlineCount, offlineSinceAt })) {
-                if (offlineCount === 1) {
-                    logger.warn(`⚠️ [${platform.toUpperCase()}] Kick no detecta el directo; esperando hasta 5 minutos de confirmación antes de cerrarlo.`);
-                } else {
-                    logger.debug(`⚠️ [${platform.toUpperCase()}] Confirmación de desconexión ${offlineCount}/${OFFLINE_CONFIRMATION_COUNT}`);
-                }
-                return;
-            }
-
             logger.success(`🔴 [${platform.toUpperCase()}] Stream finalizado`);
 
             const offlineData = {
@@ -239,4 +209,3 @@ async function checkAllPlatforms(client, isInitialCheck = false) {
 module.exports = checkAllPlatforms;
 module.exports.checkAllPlatforms = checkAllPlatforms;
 module.exports.checkPlatform = checkPlatform;
-module.exports.hasConfirmedOffline = hasConfirmedOffline;

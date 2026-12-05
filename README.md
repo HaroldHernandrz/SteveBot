@@ -2,7 +2,7 @@
 
 Bot de Discord que notifica directos de Kick y videos nuevos de YouTube, y permite publicar paneles de autoroles.
 
-Kick ignora cambios en la hora de inicio reportada mientras el directo sigue activo. Solo marca un stream como finalizado después de al menos 5 minutos y varias respuestas offline válidas; una respuesta online o un error de API reinicia la confirmación. Al iniciar, busca un aviso activo reciente en Discord para recuperarlo. Si Steve ya estaba en directo durante un reinicio y no se encuentra el aviso, lo guarda como referencia sin publicar otro; los directos que comiencen mientras el bot está funcionando sí se anuncian.
+Kick ignora cambios en la hora de inicio reportada mientras el directo sigue activo. Marca el stream como finalizado en la primera comprobación que devuelve una respuesta válida offline; los errores de API no lo marcan como desconectado. Al iniciar, busca un aviso activo reciente en Discord para recuperarlo. Si Steve ya estaba en directo durante un reinicio y no se encuentra el aviso, lo guarda como referencia sin publicar otro; los directos que comiencen mientras el bot está funcionando sí se anuncian.
 
 ## Panel de autoroles
 
