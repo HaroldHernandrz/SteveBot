@@ -194,6 +194,37 @@ test("startup adopts a recent live message without publishing another", async ()
     assert.equal(harness.state.messageId, "recovered-message");
 });
 
+test("startup publishes an active stream when no existing live message is found", async () => {
+    const harness = createHarness({
+        online: false,
+        messageId: null,
+        streamData: null,
+        startedAt: null,
+        offlineCount: 0,
+        offlineSinceAt: null,
+    });
+
+    await harness.checker.checkPlatform("kick", {}, true);
+
+    assert.equal(harness.sendCount, 1);
+    assert.equal(harness.state.online, true);
+    assert.equal(harness.state.messageId, "message-1");
+});
+
+test("Kick retries the announcement when saved state says online but has no message ID", async () => {
+    const harness = createHarness({
+        online: true,
+        messageId: null,
+        streamData: { title: "Directo anterior" },
+    });
+
+    await harness.checker.checkPlatform("kick", {});
+
+    assert.equal(harness.sendCount, 1);
+    assert.equal(harness.state.messageId, "message-1");
+    assert.equal(harness.state.online, true);
+});
+
 test("a failed Discord history lookup does not trigger a replacement alert", async () => {
     const harness = createHarness({
         online: false,

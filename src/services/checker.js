@@ -137,14 +137,12 @@ async function checkPlatform(platform, client, isInitialCheck = false) {
         if (streamData.online) {
             let messageId = platformState.messageId || null;
 
-            if (!platformState.online || (isInitialCheck && !messageId)) {
+            if (!platformState.online || !messageId) {
                 messageId = await notifier.findRecentLiveMessage(client, platform, streamData);
 
                 if (messageId) {
                     logger.info(`🧭 [${platform.toUpperCase()}] Aviso activo recuperado: ${messageId}`);
-                } else if (!platformState.online && isInitialCheck) {
-                    logger.info(`🧭 [${platform.toUpperCase()}] Directo actual guardado como referencia; no se enviará un aviso duplicado al iniciar`);
-                } else if (!platformState.online) {
+                } else {
                     logger.info(`🟢 [${platform.toUpperCase()}] ¡Nuevo directo! "${streamData.title}"`);
                     messageId = await notifier.send(client, platform, streamData);
                 }

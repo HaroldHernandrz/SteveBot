@@ -1,5 +1,4 @@
 {
-  "$schema": "https://json.schemastore.org/package",
   "name": "stevebot",
   "version": "1.0.0",
   "description": "Bot de notificaciones para los directos de ElSteve",
