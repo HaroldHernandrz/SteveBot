@@ -42,21 +42,6 @@ async function getChannel(client, platform) {
     }
 }
 
-async function findRecentLiveMessage(client, platform, streamData) {
-    const channel = await getChannel(client, platform);
-    const messages = await channel.messages.fetch({ limit: 100 });
-    const platformName = platform.charAt(0).toUpperCase() + platform.slice(1).toLowerCase();
-    const message = messages.find((candidate) =>
-        candidate.author?.id === client.user.id &&
-        candidate.embeds.some((embed) =>
-            embed.url === streamData.url &&
-            embed.footer?.text === platformName
-        )
-    );
-
-    return message?.id || null;
-}
-
 /**
  * Envía un nuevo mensaje
  */
@@ -150,18 +135,18 @@ async function edit(client, platform, messageId, streamData) {
             },
         });
 
-        logger.debug(`✏️ [${platform.toUpperCase()}] Mensaje ${messageId} actualizado`);
+        logger.info(`✏️ [${platform.toUpperCase()}] Mensaje actualizado: ${messageId}`);
+        return true;
     } catch (error) {
-        logger.warn(`No se pudo editar mensaje (${platform}) ${messageId}: ${error.message}`);
-
         if (error.code === 10008) {
-            logger.info(`[${platform.toUpperCase()}] Mensaje borrado, será creado uno nuevo`);
+            logger.warn(`No se encontró mensaje (${platform}) ${messageId}: ${error.message}`);
+            return false;
         }
+        throw error;
     }
 }
 
 module.exports = {
-    findRecentLiveMessage,
     send,
     edit,
 };

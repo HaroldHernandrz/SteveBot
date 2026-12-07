@@ -21,6 +21,49 @@ function installMock(filePath, exports) {
     require.cache[filePath] = mockedModule;
 }
 
+function createHarness(fetchMessage) {
+    installMock(mockPaths[0], { error() {}, warn() {}, success() {}, debug() {}, info() {} });
+    installMock(mockPaths[1], {
+        config: { discord: { directosChannelId: "channel-id" } },
+    });
+    installMock(mockPaths[2], () => ({
+        content: "live",
+        embeds: [{ title: "Live" }],
+        files: [],
+    }));
+    installMock(mockPaths[3], () => ({}));
+    installMock(mockPaths[4], () => ({}));
+    installMock(mockPaths[5], { PLATFORM_REACTION: {} });
+
+    let editPayload;
+    const channel = {
+        messages: {
+            fetch: async (messageId) => {
+                if (fetchMessage) {
+                    return fetchMessage(messageId);
+                }
+                return {
+                    edit: async (payload) => {
+                        editPayload = payload;
+                    },
+                };
+            },
+        },
+    };
+    const notifier = require(notifierPath);
+    const client = {
+        channels: { fetch: async () => channel },
+    };
+
+    return {
+        notifier,
+        client,
+        get editPayload() {
+            return editPayload;
+        },
+    };
+}
+
 afterEach(() => {
     delete require.cache[notifierPath];
     for (const filePath of mockPaths) {
@@ -28,53 +71,39 @@ afterEach(() => {
     }
 });
 
-test("recent-message recovery only matches this bot's active stream embed", async () => {
-    installMock(mockPaths[0], { error() {}, warn() {}, success() {}, debug() {} });
-    installMock(mockPaths[1], {
-        config: { discord: { directosChannelId: "channel-id" } },
-    });
-    installMock(mockPaths[2], () => ({}));
-    installMock(mockPaths[3], () => ({}));
-    installMock(mockPaths[4], () => ({}));
-    installMock(mockPaths[5], { PLATFORM_REACTION: {} });
+test("editing a Discord message reports success", async () => {
+    const harness = createHarness();
 
-    const notifier = require(notifierPath);
-    const messages = [
-        {
-            id: "ended-message",
-            author: { id: "bot-id" },
-            embeds: [{ url: "https://kick.com/elsteve", footer: { text: "Kick - Desconectado" } }],
-        },
-        {
-            id: "other-bot-message",
-            author: { id: "another-bot" },
-            embeds: [{ url: "https://kick.com/elsteve", footer: { text: "Kick" } }],
-        },
-        {
-            id: "active-message",
-            author: { id: "bot-id" },
-            embeds: [{ url: "https://kick.com/elsteve", footer: { text: "Kick" } }],
-        },
-    ];
-    let fetchOptions;
-    const client = {
-        user: { id: "bot-id" },
-        channels: {
-            fetch: async () => ({
-                messages: {
-                    fetch: async (options) => {
-                        fetchOptions = options;
-                        return messages;
-                    },
-                },
-            }),
-        },
-    };
-
-    const messageId = await notifier.findRecentLiveMessage(client, "kick", {
-        url: "https://kick.com/elsteve",
+    const result = await harness.notifier.edit(harness.client, "kick", "message-id", {
+        online: true,
     });
 
-    assert.equal(messageId, "active-message");
-    assert.deepEqual(fetchOptions, { limit: 100 });
+    assert.equal(result, true);
+    assert.equal(harness.editPayload.content, "live");
+    assert.deepEqual(harness.editPayload.allowedMentions, { parse: [] });
+});
+
+test("a deleted Discord message is reported as missing", async () => {
+    const missingMessageError = Object.assign(new Error("Unknown Message"), { code: 10008 });
+    const harness = createHarness(async () => {
+        throw missingMessageError;
+    });
+
+    const result = await harness.notifier.edit(harness.client, "kick", "deleted-id", {
+        online: true,
+    });
+
+    assert.equal(result, false);
+});
+
+test("transient Discord edit errors are thrown so the checker can retry", async () => {
+    const discordError = new Error("Discord unavailable");
+    const harness = createHarness(async () => {
+        throw discordError;
+    });
+
+    await assert.rejects(
+        harness.notifier.edit(harness.client, "kick", "message-id", { online: true }),
+        (error) => error === discordError
+    );
 });

@@ -21,7 +21,7 @@ function installMock(filePath, exports) {
     require.cache[filePath] = mockedModule;
 }
 
-function createHarness(initialState, recoveredMessageId = null, recoveryError = null, platform = "kick") {
+function createHarness(initialState, platform = "kick") {
     let state = { ...initialState };
     let streamData = platform === "youtube" ? {
         online: true,
@@ -73,13 +73,9 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
             };
         },
     });
+    let editResult = true;
+    let editError = null;
     installMock(mockPaths[2], {
-        findRecentLiveMessage: async () => {
-            if (recoveryError) {
-                throw recoveryError;
-            }
-            return recoveredMessageId;
-        },
         send: async (_client, sentPlatform, data) => {
             sendCount += 1;
             if (sendCount === failSendAt) {
@@ -90,6 +86,10 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
         },
         edit: async (_client, _platform, messageId, data) => {
             edits.push({ messageId, data });
+            if (editError) {
+                throw editError;
+            }
+            return editResult;
         },
     });
     installMock(mockPaths[3], {
@@ -119,6 +119,12 @@ function createHarness(initialState, recoveredMessageId = null, recoveryError = 
         },
         set failSendAt(sendNumber) {
             failSendAt = sendNumber;
+        },
+        set editResult(result) {
+            editResult = result;
+        },
+        set editError(error) {
+            editError = error;
         },
         get sendCount() {
             return sendCount;
@@ -177,31 +183,11 @@ test("Kick closes the live message on the first valid offline result", async () 
     assert.equal(harness.sendCount, 1, "a new stream after going offline should still be announced");
 });
 
-test("startup adopts a recent live message without publishing another", async () => {
+test("startup publishes a fresh message instead of adopting an old active embed", async () => {
     const harness = createHarness({
         online: false,
-        messageId: null,
-        streamData: null,
-        startedAt: null,
-        offlineCount: 0,
-        offlineSinceAt: null,
-    }, "recovered-message");
-
-    await harness.checker.checkPlatform("kick", {}, true);
-
-    assert.equal(harness.sendCount, 0);
-    assert.equal(harness.state.online, true);
-    assert.equal(harness.state.messageId, "recovered-message");
-});
-
-test("startup publishes an active stream when no existing live message is found", async () => {
-    const harness = createHarness({
-        online: false,
-        messageId: null,
-        streamData: null,
-        startedAt: null,
-        offlineCount: 0,
-        offlineSinceAt: null,
+        messageId: "stale-message-id",
+        streamData: { title: "Directo viejo" },
     });
 
     await harness.checker.checkPlatform("kick", {}, true);
@@ -209,6 +195,7 @@ test("startup publishes an active stream when no existing live message is found"
     assert.equal(harness.sendCount, 1);
     assert.equal(harness.state.online, true);
     assert.equal(harness.state.messageId, "message-1");
+    assert.equal(harness.edits.length, 0);
 });
 
 test("Kick retries the announcement when saved state says online but has no message ID", async () => {
@@ -225,20 +212,53 @@ test("Kick retries the announcement when saved state says online but has no mess
     assert.equal(harness.state.online, true);
 });
 
-test("a failed Discord history lookup does not trigger a replacement alert", async () => {
+test("Kick retries a transient Discord edit failure without advancing saved stream data", async () => {
     const harness = createHarness({
-        online: false,
-        messageId: null,
-        streamData: null,
-        startedAt: null,
-        offlineCount: 0,
-        offlineSinceAt: null,
-    }, null, new Error("Discord unavailable"));
+        online: true,
+        messageId: "existing-message",
+        streamData: { title: "Título anterior" },
+    });
+    harness.streamData = {
+        online: true,
+        platform: "Kick",
+        streamerName: "ElSteve",
+        title: "Título actualizado",
+        url: "https://kick.com/elsteve",
+        category: "Just Chatting",
+    };
+    harness.editError = new Error("Discord unavailable");
 
-    await harness.checker.checkPlatform("kick", {}, false);
+    await harness.checker.checkPlatform("kick", {});
+    assert.equal(harness.state.streamData.title, "Título anterior");
+    assert.equal(harness.state.messageId, "existing-message");
 
-    assert.equal(harness.sendCount, 0);
-    assert.equal(harness.state.online, false);
+    harness.editError = null;
+    await harness.checker.checkPlatform("kick", {});
+    assert.equal(harness.edits.length, 2);
+    assert.equal(harness.state.streamData.title, "Título actualizado");
+});
+
+test("Kick sends a replacement if the saved Discord message was deleted", async () => {
+    const harness = createHarness({
+        online: true,
+        messageId: "deleted-message",
+        streamData: { title: "Título anterior" },
+    });
+    harness.streamData = {
+        online: true,
+        platform: "Kick",
+        streamerName: "ElSteve",
+        title: "Título actualizado",
+        url: "https://kick.com/elsteve",
+        category: "Just Chatting",
+    };
+    harness.editResult = false;
+
+    await harness.checker.checkPlatform("kick", {});
+
+    assert.equal(harness.sendCount, 1);
+    assert.equal(harness.state.messageId, "message-1");
+    assert.equal(harness.state.streamData.title, "Título actualizado");
 });
 
 test("Kick API errors reset pending offline confirmation", async () => {
@@ -263,7 +283,7 @@ test("YouTube catches up unseen uploads oldest-first and persists each sent vide
     const harness = createHarness({
         online: false,
         streamData: { videoId: "video-1" },
-    }, null, null, "youtube");
+    }, "youtube");
     harness.streamData = {
         online: true,
         videoId: "video-3",
@@ -288,7 +308,7 @@ test("YouTube API failures preserve the last processed video", async () => {
     const harness = createHarness({
         online: true,
         streamData: { videoId: "last-good-video" },
-    }, null, null, "youtube");
+    }, "youtube");
     harness.streamData = { online: false, error: true };
 
     await harness.checker.checkPlatform("youtube", {});
@@ -301,7 +321,7 @@ test("YouTube resumes after a Discord send failure without duplicating successfu
     const harness = createHarness({
         online: false,
         streamData: { videoId: "video-1" },
-    }, null, null, "youtube");
+    }, "youtube");
     harness.streamData = {
         online: true,
         videoId: "video-3",
@@ -327,7 +347,7 @@ test("YouTube startup records the current upload without notifying it", async ()
     const harness = createHarness({
         online: false,
         streamData: null,
-    }, null, null, "youtube");
+    }, "youtube");
     harness.streamData = {
         online: true,
         videoId: "existing-video",

@@ -136,25 +136,25 @@ async function checkPlatform(platform, client, isInitialCheck = false) {
         // Kick timestamps can change during an ongoing live, so only a confirmed offline period ends a session.
         if (streamData.online) {
             let messageId = platformState.messageId || null;
+            let messageCreated = false;
 
             if (!platformState.online || !messageId) {
-                messageId = await notifier.findRecentLiveMessage(client, platform, streamData);
-
-                if (messageId) {
-                    logger.info(`🧭 [${platform.toUpperCase()}] Aviso activo recuperado: ${messageId}`);
-                } else {
-                    logger.info(`🟢 [${platform.toUpperCase()}] ¡Nuevo directo! "${streamData.title}"`);
-                    messageId = await notifier.send(client, platform, streamData);
-                }
+                logger.info(`🟢 [${platform.toUpperCase()}] ¡Nuevo directo! "${streamData.title}"`);
+                messageId = await notifier.send(client, platform, streamData);
+                messageCreated = true;
             }
 
-            if (hasMeaningfulChanges(platformState.streamData, streamData)) {
-                logger.info(`🔄 [${platform.toUpperCase()}] Cambios detectados en el directo, actualizando mensaje`);
-                if (messageId) {
-                    await notifier.edit(client, platform, messageId, streamData);
+            if (!messageCreated) {
+                if (hasMeaningfulChanges(platformState.streamData, streamData)) {
+                    logger.info(`🔄 [${platform.toUpperCase()}] Cambios detectados en el directo, actualizando mensaje ${messageId}`);
+                    const editSucceeded = await notifier.edit(client, platform, messageId, streamData);
+                    if (!editSucceeded) {
+                        logger.warn(`⚠️ [${platform.toUpperCase()}] El aviso ${messageId} ya no existe; se publicará uno nuevo.`);
+                        messageId = await notifier.send(client, platform, streamData);
+                    }
+                } else {
+                    logger.debug(`🧭 [${platform.toUpperCase()}] Sin cambios relevantes en el directo`);
                 }
-            } else {
-                logger.debug(`🧭 [${platform.toUpperCase()}] Sin cambios relevantes en el directo`);
             }
             updatePlatformState(platform, {
                 online: true,
@@ -192,7 +192,10 @@ async function checkPlatform(platform, client, isInitialCheck = false) {
             };
 
             if (platformState.messageId) {
-                await notifier.edit(client, platform, platformState.messageId, offlineData);
+                const editSucceeded = await notifier.edit(client, platform, platformState.messageId, offlineData);
+                if (!editSucceeded) {
+                    logger.warn(`⚠️ [${platform.toUpperCase()}] El aviso ${platformState.messageId} ya no existe; se limpiará el estado del directo.`);
+                }
             }
 
             resetPlatformState(platform);
